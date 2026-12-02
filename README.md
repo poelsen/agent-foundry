@@ -229,7 +229,7 @@ Rules are markdown files the agent loads as instructions. They shape how it writ
 - `security.md` — mandatory security checks before commits
 - `testing.md` — targeted test runs, what to write, coverage as a signal
 - `architecture.md` — composition over inheritance, module boundaries
-- `agents.md` — when and how to use specialized sub-agents
+- `agents.md` — when and how to use specialized sub-agents; every agent gets every tool, limits go in the brief
 
 **Modular rules** (`common/rule-library/`) are selected per-project:
 
