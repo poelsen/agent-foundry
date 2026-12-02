@@ -155,7 +155,7 @@ agents by itself. Claude Code only.
 |-------|---------|-------------|
 | [delegate](delegate/) | Hand a task to another agent CLI (Claude Code, Codex, Antigravity, Copilot) as a managed job | "Have codex fix this", "ask agy to review", parallel work on other models |
 
-Deploys to every target CLI. Write jobs get their own worktree and branch,
+Deploys to every target CLI. Every job gets its own worktree and branch,
 limits come from `.delegate/policy.json`, and nothing merges without review.
 See [delegate/scripts/README.md](delegate/scripts/README.md).
 
