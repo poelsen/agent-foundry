@@ -30,9 +30,11 @@ can go on for hours.
 | `--log PATH` | `docs/decision-log.md` | Where decisions and the task list are kept |
 
 Model, effort and worktree go to the Agent tool as its own parameters
-(`model`, `effort`, `isolation`). Open your first reply with the
-options in effect on one line, defaults included. They hold until the user
-changes them, and plain words work mid-run:
+(`model`, `effort`, `isolation`). A model its `model` list does not offer
+runs through an agent definition whose `model:` names that model id; a new
+definition is available from the next user message. Open your first reply
+with the options in effect on one line, defaults included. They hold until
+the user changes them, and plain words work mid-run:
 
 - **"drain"**: running agents finish, nothing new starts, then you report.
 - **A new limit for a pool**, for example "max 3 local" or "+2 codex".
@@ -66,7 +68,9 @@ changes them, and plain words work mid-run:
 ## Briefing an agent
 
 An agent knows only its brief. Fill this in for every launch; the rules block
-goes in unchanged.
+goes in unchanged. Every agent keeps every tool: what it must not do goes in
+the brief. A reviewer's brief says to report and not edit, and the same
+reviewer can be continued later to fix what it found.
 
 ```
 Task <ID>: <the goal in one sentence>
@@ -237,5 +241,7 @@ A delegate job counts against its CLI's limit and has its own worktree.
 `start` it with the brief as the task and the task's effort, run `wait` as a
 background command with `--timeout` set to the job's own limit, so that it
 wakes you once when the job ends, review it with `diff`, and
-bring its commits over as under Integrating. Its `--resume` continues a
-worker. A job that fails on the other CLI can go to a local subagent.
+bring its commits over as under Integrating. A review is the same kind of
+job with a brief that says to report and not edit. Its `--resume` continues
+a worker, or a reviewer that is to fix what it found. A job that fails on
+the other CLI can go to a local subagent.
