@@ -4,11 +4,11 @@
 Any host CLI (Claude Code, Codex, Antigravity, Copilot) runs this script to
 give a task to any target CLI under one set of controls:
 
-- isolation: write tasks run in their own git worktree on ``delegate/<job>``;
-  read-only tasks run in place under the target's read-only settings, and any
-  change made during the run is reported.
-- policy: ``.delegate/policy.json`` limits targets, write access, delegation
-  depth, concurrency and timeouts. Flags can only tighten it.
+- isolation: every task runs in its own git worktree on ``delegate/<job>``.
+  A review is a task that says so; its job can be resumed later to fix what
+  it found.
+- policy: ``.delegate/policy.json`` limits targets, delegation depth,
+  concurrency and timeouts. Flags can only tighten it.
 - supervision: every run has a detached supervisor that owns the target's
   process group, enforces the timeout, honours ``cancel`` and records the
   result, so a host whose shell tool times out loses nothing.
@@ -46,7 +46,6 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve()
 TARGETS = ("claude", "codex", "agy", "copilot")
-MODES = ("write", "read-only")
 ACTIVE = ("starting", "running")
 TERMINAL = ("succeeded", "failed", "timeout", "cancelled", "lost")
 
@@ -76,10 +75,9 @@ DEFAULT_POLICY: dict = {
     "pass_env": [],
     "targets": {
         "claude": {"enabled": True, "model": None, "effort": None},
-        # sandbox: "enforce" uses Codex's own sandbox (read-only /
-        # workspace-write); "bypass" skips it where it can't start (see
-        # `doctor`), leaving the worktree as the only fence — so read-only
-        # Codex jobs are refused under "bypass".
+        # sandbox: "enforce" uses Codex's own sandbox (workspace-write);
+        # "bypass" skips it where it can't start (see `doctor`), leaving the
+        # worktree as the only fence.
         "codex": {"enabled": True, "model": None, "effort": None,
                   "sandbox": "enforce", "network": False},
         "agy": {"enabled": True, "model": None, "effort": None},
@@ -401,7 +399,7 @@ def branch_tip(repo: Repo, branch: str) -> str | None:
 
 def unmerged_commits(repo: Repo, rec: dict) -> int:
     """Commits on the job branch that haven't reached the caller's checkout."""
-    tip = branch_tip(repo, rec["branch"]) if rec.get("branch") else None
+    tip = branch_tip(repo, rec["branch"])
     if not tip or tip == rec.get("merged_tip"):
         return 0
     if git_ok(["merge-base", "--is-ancestor", tip, "HEAD"], repo.toplevel):
@@ -420,17 +418,17 @@ def uncommitted_in(workdir: Path) -> list[str]:
 # ── target CLIs ───────────────────────────────────────────────────────
 
 
-def effective_write_rules(target: str, mode: str, allow_push: bool = False,
+def effective_write_rules(target: str, allow_push: bool = False,
                           sandbox: str | None = None, network: bool = False) -> dict:
     """Describe the permissions used by a run, including unsandboxed network access."""
     sandbox = (sandbox or "enforce") if target == "codex" else "bypass"
-    return {"allow_push": mode == "write" and allow_push, "sandbox": sandbox,
-            "network": (mode == "write" and network) if sandbox == "enforce" else True}
+    return {"allow_push": allow_push, "sandbox": sandbox,
+            "network": network if sandbox == "enforce" else True}
 
 
-def task_policy_warnings(task: str, mode: str, allow_push: bool) -> list[str]:
+def task_policy_warnings(task: str, allow_push: bool) -> list[str]:
     """Flag literal task words that may conflict with the push policy."""
-    if mode == "write" and not allow_push and re.search(
+    if not allow_push and re.search(
             r"\b(?:push|pr|pull\s+request|merge)\b", task, re.IGNORECASE):
         return ["task mentions push, PR, pull request or merge, but allow_push=false; "
                 "set allow_push=true in .delegate/policy.json to permit publishing"]
@@ -443,28 +441,17 @@ def compose_prompt(task: str, ctx: dict) -> str:
         f"You are a delegated coding agent started non-interactively by agent-foundry "
         f"`delegate` ({who}). No human is watching this run: do not ask questions or wait "
         "for confirmation — make reasonable decisions, note them, and finish the task.",
+        (f"Work inside {ctx['workdir']}, a git worktree on branch {ctx['branch']}. "
+         "Commit each finished step yourself; you may push branches and open pull "
+         "requests as your task says. Do not switch this worktree's branch, rewrite "
+         "history that is already pushed, or touch files outside it unless your task "
+         "names them. Anything left uncommitted is committed on this branch when you "
+         "finish, as one commit — so commit as you go.") if ctx.get("allow_push") else
+        (f"Work only inside {ctx['workdir']}, a git worktree on branch {ctx['branch']}. "
+         "Do not push, switch branches, rewrite history, or touch files outside it. "
+         "You don't need to commit: anything left uncommitted is committed for you "
+         "on this branch when you finish."),
     ]
-    if ctx["mode"] == "write" and ctx.get("allow_push"):
-        lines.append(
-            f"Work inside {ctx['workdir']}, a git worktree on branch {ctx['branch']}. "
-            "Commit each finished step yourself; you may push branches and open pull "
-            "requests as your task says. Do not switch this worktree's branch, rewrite "
-            "history that is already pushed, or touch files outside it unless your task "
-            "names them. Anything left uncommitted is committed on this branch when you "
-            "finish, as one commit — so commit as you go.")
-    elif ctx["mode"] == "write":
-        lines.append(
-            f"Work only inside {ctx['workdir']}, a git worktree on branch {ctx['branch']}. "
-            "Do not push, switch branches, rewrite history, or touch files outside it. "
-            "You don't need to commit: anything left uncommitted is committed for you "
-            "on this branch when you finish.")
-    else:
-        tools = ("Shell commands are disabled for this run: an attempt fails, and on "
-                 "some CLIs ends the run with no answer. Use your file-reading and search "
-                 "tools only." if ctx["cli"] in ("agy", "copilot") else
-                 "Read files and run read-only commands if your tools allow them.")
-        lines.append("This is a read-only task: do not create, modify or delete any files. "
-                     f"{tools} Then report.")
     if not ctx["may_delegate"]:
         lines.append("Do not hand this task, or any part of it, to another agent CLI.")
     lines.append("Finish with a short report: what you did, how you verified it, and "
@@ -483,24 +470,20 @@ def argv_prompt(prompt: str, prompt_file: Path) -> tuple[str, bool]:
 def build_command(spec: dict, prompt: str, run_dir: Path) -> dict:
     """argv/stdin for one run of the target CLI.
 
-    spec: target, mode, model, effort, resume (session id or None),
-    workdir, allow_push, codex_sandbox, codex_network.
+    spec: target, model, effort, resume (session id or None), workdir,
+    allow_push, codex_sandbox, codex_network.
     """
-    target, write = spec["target"], spec["mode"] == "write"
+    target = spec["target"]
     model, effort, resume = spec.get("model"), spec.get("effort"), spec.get("resume")
     final_file = run_dir / "final.txt"
     prompt_file = run_dir / "prompt.md"
     stdin: str | None = None
 
     if target == "claude":
-        argv = ["claude", "-p", "--output-format", "json", "--permission-prompts", "none"]
-        if write:
-            argv += ["--dangerously-skip-permissions"]
-            if not spec.get("allow_push"):
-                argv += ["--disallowedTools", "Bash(git push:*)"]
-        else:
-            argv += ["--permission-mode", "dontAsk",
-                     "--disallowedTools", "Edit,Write,NotebookEdit,Bash(git push:*)"]
+        argv = ["claude", "-p", "--output-format", "json", "--permission-prompts", "none",
+                "--dangerously-skip-permissions"]
+        if not spec.get("allow_push"):
+            argv += ["--disallowedTools", "Bash(git push:*)"]
         argv += ["--model", model] if model else []
         argv += ["--effort", effort] if effort else []
         argv += ["--resume", resume] if resume else []
@@ -512,8 +495,8 @@ def build_command(spec: dict, prompt: str, run_dir: Path) -> dict:
         if spec.get("codex_sandbox") == "bypass":
             argv += ["--dangerously-bypass-approvals-and-sandbox"]
         else:
-            argv += ["-c", f'sandbox_mode="{"workspace-write" if write else "read-only"}"']
-            if write and spec.get("codex_network"):
+            argv += ["-c", 'sandbox_mode="workspace-write"']
+            if spec.get("codex_network"):
                 argv += ["-c", "sandbox_workspace_write.network_access=true"]
         argv += ["-m", model] if model else []
         argv += ["-c", f'model_reasoning_effort="{effort}"'] if effort else []
@@ -522,9 +505,9 @@ def build_command(spec: dict, prompt: str, run_dir: Path) -> dict:
     elif target == "agy":
         text, pointer = argv_prompt(prompt, prompt_file)
         # agy works in a scratch directory unless the workspace is added.
-        argv = ["agy", "-p", text, "--output-format", "json", "--add-dir", spec["workdir"]]
+        argv = ["agy", "-p", text, "--output-format", "json", "--add-dir", spec["workdir"],
+                "--dangerously-skip-permissions"]
         argv += ["--add-dir", str(run_dir)] if pointer else []
-        argv += ["--dangerously-skip-permissions"] if write else []
         argv += ["--model", model] if model else []
         argv += ["--effort", effort] if effort else []
         argv += ["--conversation", resume] if resume else []
@@ -532,12 +515,8 @@ def build_command(spec: dict, prompt: str, run_dir: Path) -> dict:
         text, pointer = argv_prompt(prompt, prompt_file)
         argv = ["copilot", "-p", text, "--output-format", "json", "--no-color",
                 "--no-ask-user", "--no-auto-update", "--allow-all-tools"]
-        if write:
-            if not spec.get("allow_push"):
-                argv += ["--deny-tool", "shell(git push)"]
-        else:
-            # Deny rules beat allow rules, so read-only means no shell at all.
-            argv += ["--deny-tool", "write", "--deny-tool", "shell"]
+        if not spec.get("allow_push"):
+            argv += ["--deny-tool", "shell(git push)"]
         argv += ["--add-dir", str(run_dir)] if pointer else []
         argv += ["--model", model] if model else []
         argv += ["--effort", effort] if effort else []
@@ -819,7 +798,7 @@ def effective_depth(repo: Repo) -> int:
     here = repo.toplevel.resolve()
     for rec in all_jobs(repo):
         run = last_run(rec)
-        if (rec["mode"] == "write" and run and run["status"] in ACTIVE
+        if (has_worktree(rec) and run and run["status"] in ACTIVE
                 and Path(rec["workdir"]).resolve() == here):
             depth = max(depth, run.get("depth", 1))
     return depth
@@ -859,35 +838,35 @@ def remove_worktree(repo: Repo, rec: dict) -> None:
         git(["branch", "-D", rec["branch"]], repo.toplevel, check=False)
 
 
-def new_job(repo: Repo, policy: dict, job: str | None, mode: str, target: str) -> dict:
+def has_worktree(rec: dict) -> bool:
+    """False only for a read-only job recorded by an older version: it ran in
+    the caller's checkout, so it has no branch and its workdir isn't ours to
+    remove or work in. Such a job can still be listed and discarded."""
+    return bool(rec.get("branch"))
+
+
+def new_job(repo: Repo, policy: dict, job: str | None, target: str) -> dict:
     job = validate_job_name(
         job or f"{target}-{time.strftime('%m%d-%H%M')}-{os.urandom(2).hex()}")
-    rec = {"job": job, "target": target, "mode": mode,
-           "created": now_iso(), "runs": []}
-    if mode == "write":
-        rec["branch"] = f"delegate/{job}"
-        rec["workdir"] = str(worktree_path(repo, policy, job))
-        if Path(rec["workdir"]).exists():
-            raise DelegateError(f"{rec['workdir']} already exists — pick another --job",
-                                EXIT_USAGE)
-        if branch_tip(repo, rec["branch"]):
-            raise DelegateError(f"branch {rec['branch']} already exists — pick another --job",
-                                EXIT_USAGE)
-    else:
-        rec["workdir"] = str(repo.toplevel)
+    rec = {"job": job, "target": target, "created": now_iso(), "runs": [],
+           "branch": f"delegate/{job}", "workdir": str(worktree_path(repo, policy, job))}
+    if Path(rec["workdir"]).exists():
+        raise DelegateError(f"{rec['workdir']} already exists — pick another --job",
+                            EXIT_USAGE)
+    if branch_tip(repo, rec["branch"]):
+        raise DelegateError(f"branch {rec['branch']} already exists — pick another --job",
+                            EXIT_USAGE)
     return rec
 
 
 def register_job(repo: Repo, rec: dict, include_dirty: bool, base_ref: str | None) -> None:
-    """Create the job's record (and worktree); leave nothing behind on failure."""
+    """Create the job's record and worktree; leave nothing behind on failure."""
     repo.job_dir(rec["job"]).mkdir(parents=True)
     try:
-        if rec["mode"] == "write":
-            create_worktree(repo, rec, include_dirty, base_ref)
+        create_worktree(repo, rec, include_dirty, base_ref)
         save_job(repo, rec)
     except BaseException:
-        if rec["mode"] == "write":
-            remove_worktree(repo, rec)
+        remove_worktree(repo, rec)
         shutil.rmtree(repo.job_dir(rec["job"]), ignore_errors=True)
         raise
 
@@ -910,21 +889,14 @@ def check_target(name: str) -> str:
     return name
 
 
-def check_policy(repo: Repo, policy: dict, target: str, mode: str,
-                 timeout: int | None) -> int:
+def check_policy(repo: Repo, policy: dict, target: str, timeout: int | None) -> int:
     """Refuse what the policy forbids; return the effective timeout."""
     cfg = policy["targets"][target]
     if not cfg.get("enabled"):
         raise DelegateError(f"target {target} is disabled by policy", EXIT_REFUSED)
-    if mode == "write" and not policy["allow_write"]:
-        raise DelegateError("write delegation is disabled by policy (allow_write=false)",
-                            EXIT_REFUSED)
-    if target == "codex" and mode == "read-only" and cfg.get("sandbox") == "bypass":
-        raise DelegateError(
-            "read-only Codex needs Codex's sandbox, and the policy bypasses it "
-            "(targets.codex.sandbox=\"bypass\"): nothing would stop it writing in your "
-            "checkout. Use write mode (its own worktree) and discard the job afterwards.",
-            EXIT_REFUSED)
+    if not policy["allow_write"]:
+        raise DelegateError("delegation is disabled by policy (allow_write=false): every "
+                            "job can write in its own worktree", EXIT_REFUSED)
     depth = effective_depth(repo)
     if depth >= policy["max_depth"]:
         raise DelegateError(
@@ -948,8 +920,10 @@ def _check_follow_up(rec: dict, args) -> None:
         raise DelegateError(f"job {rec['job']} is still running", EXIT_RUNNING)
     if args.to and check_target(args.to) != rec["target"]:
         raise DelegateError(f"job {rec['job']} belongs to {rec['target']}", EXIT_USAGE)
-    if args.mode and args.mode != rec["mode"]:
-        raise DelegateError(f"job {rec['job']} is a {rec['mode']} job", EXIT_USAGE)
+    if not has_worktree(rec):
+        raise DelegateError(f"job {rec['job']} is a read-only job from an older version, "
+                            "with no worktree to continue in — discard it and start a new "
+                            "job", EXIT_USAGE)
 
 
 def prepare_run(repo: Repo, args) -> tuple[dict, int]:
@@ -961,15 +935,14 @@ def prepare_run(repo: Repo, args) -> tuple[dict, int]:
         if rec:
             rec = refresh_status(repo, rec)
             _check_follow_up(rec, args)
-            target, mode = rec["target"], rec["mode"]
+            target = rec["target"]
         else:
             if not args.to:
                 raise DelegateError("--to is required for a new job", EXIT_USAGE)
             if args.resume:
                 raise DelegateError("--resume needs an existing --job", EXIT_USAGE)
             target = check_target(args.to)
-            mode = args.mode or "write"
-        timeout = check_policy(repo, policy, target, mode, args.timeout)
+        timeout = check_policy(repo, policy, target, args.timeout)
         if not shutil.which(target):
             raise DelegateError(f"{target} CLI is not installed (not on PATH)",
                                 EXIT_UNAVAILABLE)
@@ -977,7 +950,7 @@ def prepare_run(repo: Repo, args) -> tuple[dict, int]:
             raise DelegateError(f"max_concurrent={policy['max_concurrent']} jobs already "
                                 "running — wait for one to finish", EXIT_REFUSED)
         if rec is None:
-            rec = new_job(repo, policy, args.job, mode, target)
+            rec = new_job(repo, policy, args.job, target)
             register_job(repo, rec, args.include_dirty, args.base)
         n = register_run(repo, rec, args, policy, task, timeout)
     return load_job(repo, rec["job"]), n
@@ -1000,8 +973,8 @@ def register_run(repo: Repo, rec: dict, args, policy: dict, task: str, timeout: 
     shutil.rmtree(rdir, ignore_errors=True)  # debris of an unregistered attempt
     rdir.mkdir(parents=True)
     label = rec["target"]
-    ctx = {"host": host, "target": label, "cli": label, "job": rec["job"],
-           "mode": rec["mode"], "workdir": rec["workdir"], "branch": rec.get("branch"),
+    ctx = {"host": host, "target": label, "job": rec["job"],
+           "workdir": rec["workdir"], "branch": rec["branch"],
            "may_delegate": depth + 1 < policy["max_depth"],
            "allow_push": policy["allow_push"]}
     (rdir / "prompt.md").write_text(compose_prompt(task, ctx), encoding="utf-8")
@@ -1011,14 +984,14 @@ def register_run(repo: Repo, rec: dict, args, policy: dict, task: str, timeout: 
         "effort": args.effort or target_cfg.get("effort"), "timeout_s": timeout,
         "resume": resume, "task_sha256": hashlib.sha256(task.encode()).hexdigest()[:16],
         "codex_sandbox": target_cfg.get("sandbox"), "codex_network": target_cfg.get("network"),
-        **effective_write_rules(label, rec["mode"], policy["allow_push"],
+        **effective_write_rules(label, policy["allow_push"],
                                 target_cfg.get("sandbox"), target_cfg.get("network", False)),
-        "warnings": task_policy_warnings(task, rec["mode"], policy["allow_push"]),
+        "warnings": task_policy_warnings(task, policy["allow_push"]),
         "pass_env": list(policy.get("pass_env", [])),
     })
     save_job(repo, rec)
     repo.log("start", job=rec["job"], run=n, host=host, target=rec["target"],
-             mode=rec["mode"], model=model, depth=depth + 1,
+             model=model, depth=depth + 1,
              chain=rec["runs"][-1]["chain"], timeout_s=timeout,
              task=task.strip().splitlines()[0][:80])
     return n
@@ -1059,7 +1032,7 @@ class Supervisor:
             before = self._snapshot()
             env = self._env()
             cmd = build_command({**self.run, "target": self.rec["target"],
-                                 "mode": self.rec["mode"], "workdir": str(self.workdir)},
+                                 "workdir": str(self.workdir)},
                                 (self.dir / "prompt.md").read_text(encoding="utf-8"), self.dir)
             if self.cancel_requested():
                 status = "cancelled"
@@ -1132,12 +1105,8 @@ class Supervisor:
         return path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
 
     def _snapshot(self) -> dict:
-        snap: dict = {"refs": refs_snapshot(self.repo)}
-        if self.rec["mode"] == "read-only":
-            snap["tree"] = tree_of_workdir(self.workdir)
-        else:
-            snap["tip"] = branch_tip(self.repo, self.rec["branch"])
-        return snap
+        return {"refs": refs_snapshot(self.repo),
+                "tip": branch_tip(self.repo, self.rec["branch"])}
 
     def _finish(self, status: str, code: int | None, elapsed: float, parsed: dict,
                 before: dict) -> dict:
@@ -1148,19 +1117,12 @@ class Supervisor:
         changes: list[str] = []
         commits = 0
         try:
-            if self.rec["mode"] == "write" and before.get("tip"):
+            if before.get("tip"):
                 changes, commits, extra = self._collect_write(before["tip"])
                 warnings += extra
-            elif before.get("tree"):
-                after = tree_of_workdir(self.workdir)
-                if after != before["tree"]:
-                    changes = git(["diff-tree", "-r", "--name-only", before["tree"], after],
-                                  self.workdir).splitlines()
-                    warnings.append(f"{len(changes)} file(s) changed in {self.workdir} during "
-                                    "this read-only run (by the delegate, or by you meanwhile)")
             if "refs" in before:
                 moved = ref_changes(before["refs"], refs_snapshot(self.repo),
-                                    self.rec.get("branch"))
+                                    self.rec["branch"])
                 if moved:
                     warnings.append("refs changed during the run (by you or the delegate): "
                                     + ", ".join(moved))
@@ -1208,7 +1170,8 @@ class Supervisor:
 
 
 def result_view(repo: Repo, rec: dict, n: int | None = None) -> dict:
-    base = {"job": rec["job"], "target": rec["target"], "mode": rec["mode"], "workdir": rec["workdir"], "branch": rec.get("branch")}
+    base = {"job": rec["job"], "target": rec["target"], "workdir": rec["workdir"],
+            "branch": rec.get("branch")}
     run = rec["runs"][(n or len(rec["runs"])) - 1] if rec["runs"] else None
     if not run:
         return {**base, "run": 0, "status": "idle", "next": next_steps(repo, rec, None)}
@@ -1217,7 +1180,7 @@ def result_view(repo: Repo, rec: dict, n: int | None = None) -> dict:
     summary = summary_path.read_text(encoding="utf-8").strip() if summary_path.exists() else ""
     view = {
         **base, "run": run["run"], "status": run["status"],
-        **effective_write_rules(rec["target"], rec["mode"], run.get("allow_push", False),
+        **effective_write_rules(rec["target"], run.get("allow_push", False),
                                 run.get("sandbox", run.get("codex_sandbox")),
                                 run.get("network", run.get("codex_network", False))),
         "model": run.get("model") or run.get("model_used"),
@@ -1242,11 +1205,12 @@ def next_steps(repo: Repo, rec: dict, run: dict | None) -> list[str]:
     if run and run["status"] in ACTIVE:
         return [f"{s} wait {job}", f"{s} log {job}", f"{s} cancel {job}"]
     steps = []
-    if rec["mode"] == "write":
-        with contextlib.suppress(DelegateError):
-            if unmerged_commits(repo, rec):
-                steps += [f"{s} diff {job}", f"{s} merge {job}   # after the user approves"]
-        steps.append(f"{s} discard {job}   # after the user approves")
+    if not has_worktree(rec):
+        return [f"{s} discard {job}"]
+    with contextlib.suppress(DelegateError):
+        if unmerged_commits(repo, rec):
+            steps += [f"{s} diff {job}", f"{s} merge {job}   # after the user approves"]
+    steps.append(f"{s} discard {job}   # after the user approves")
     steps.append(f"{s} run --job {job} --resume --task '...'   # follow up in the same session")
     return steps
 
@@ -1297,8 +1261,8 @@ def cmd_start(repo: Repo, args) -> int:
     rec = load_job(repo, rec["job"])
     view = result_view(repo, rec, n)
     emit({"job": rec["job"], "run": n, "status": "running", "target": rec["target"],
-          "mode": rec["mode"], "workdir": rec["workdir"],
-          "branch": rec.get("branch"), "allow_push": view["allow_push"],
+          "workdir": rec["workdir"], "branch": rec["branch"],
+          "allow_push": view["allow_push"],
           "sandbox": view["sandbox"], "network": view["network"],
           "warnings": view["warnings"], "next": view["next"]})
     return EXIT_OK
@@ -1327,7 +1291,7 @@ def cmd_list(repo: Repo, args) -> int:
     for rec in all_jobs(repo):
         run = last_run(rec)
         rows.append({"job": rec["job"], "target": rec["target"],
-                     "mode": rec["mode"], "runs": len(rec["runs"]), "status": job_status(rec),
+                     "runs": len(rec["runs"]), "status": job_status(rec),
                      "started": run["started"] if run else rec["created"],
                      "files_changed": len(run.get("files_changed", [])) if run else 0})
     rows.sort(key=lambda r: r["started"])
@@ -1336,9 +1300,9 @@ def cmd_list(repo: Repo, args) -> int:
     elif not rows:
         print("no delegate jobs")
     else:
-        print(f"{'JOB':28} {'TARGET':9} {'MODE':9} {'STATUS':10} {'FILES':>5}  STARTED")
+        print(f"{'JOB':28} {'TARGET':9} {'STATUS':10} {'FILES':>5}  STARTED")
         for r in rows:
-            print(f"{r['job']:28} {r['target']:9} {r['mode']:9} {r['status']:10} "
+            print(f"{r['job']:28} {r['target']:9} {r['status']:10} "
                   f"{r['files_changed']:>5}  {r['started']}")
     return EXIT_OK
 
@@ -1370,17 +1334,17 @@ def cmd_cancel(repo: Repo, args) -> int:
     return wait_for(repo, args.job, KILL_GRACE_S + 30)
 
 
-def _finished_write_job(repo: Repo, job: str) -> dict:
+def _finished_job(repo: Repo, job: str) -> dict:
     rec = refresh_status(repo, load_job(repo, job))
-    if rec["mode"] != "write":
-        raise DelegateError(f"job {job} is read-only — nothing to diff or merge", EXIT_USAGE)
+    if not has_worktree(rec):
+        raise DelegateError(f"job {job} has no branch — nothing to diff or merge", EXIT_USAGE)
     if job_status(rec) in ACTIVE:
         raise DelegateError(f"job {job} is still running", EXIT_RUNNING)
     return rec
 
 
 def cmd_diff(repo: Repo, args) -> int:
-    rec = _finished_write_job(repo, args.job)
+    rec = _finished_job(repo, args.job)
     top, branch = repo.toplevel, rec["branch"]
     if rec.get("snapshot"):
         # Only the delegate's delta: `merge` applies exactly this.
@@ -1399,7 +1363,7 @@ def cmd_diff(repo: Repo, args) -> int:
 
 
 def cmd_merge(repo: Repo, args) -> int:
-    rec = _finished_write_job(repo, args.job)
+    rec = _finished_job(repo, args.job)
     top, branch = repo.toplevel, rec["branch"]
     if top.resolve() == Path(rec["workdir"]).resolve():
         raise DelegateError("run merge from the checkout you want the work in, not the "
@@ -1443,7 +1407,7 @@ def cmd_discard(repo: Repo, args) -> int:
     rec = refresh_status(repo, load_job(repo, args.job))
     if job_status(rec) in ACTIVE:
         raise DelegateError(f"job {args.job} is still running — cancel it first", EXIT_RUNNING)
-    if rec["mode"] == "write" and not args.force:
+    if has_worktree(rec) and not args.force:
         problems = []
         unmerged = unmerged_commits(repo, rec)
         if unmerged:
@@ -1460,7 +1424,7 @@ def cmd_discard(repo: Repo, args) -> int:
             raise DelegateError(f"job {args.job} has {', '.join(problems)} — merge it, or "
                                 "pass --force (after the user agrees) to throw the work away",
                                 EXIT_CONFIRM)
-    if rec["mode"] == "write":
+    if has_worktree(rec):
         remove_worktree(repo, rec)
     shutil.rmtree(repo.job_dir(args.job))
     repo.log("discard", job=args.job, forced=bool(args.force))
@@ -1480,7 +1444,7 @@ def cmd_doctor(repo: Repo, args) -> int:
     for target in TARGETS:
         cfg = policy["targets"][target]
         info = {"enabled": cfg.get("enabled"), "version": cli_version(target),
-                "write_rules": effective_write_rules(target, "write", policy["allow_push"],
+                "write_rules": effective_write_rules(target, policy["allow_push"],
                                                      cfg.get("sandbox"),
                                                      cfg.get("network", False))}
         info["installed"] = bool(info["version"])
@@ -1491,12 +1455,7 @@ def cmd_doctor(repo: Repo, args) -> int:
                 info["note"] = ("Codex's sandbox can't start here, so codex can't run "
                                 "commands. Set targets.codex.sandbox to \"bypass\" in "
                                 ".delegate/policy.json to rely on the worktree instead "
-                                "(write jobs only; if this shell is itself sandboxed, re-run "
-                                "doctor outside it)")
-        if target == "agy":
-            info["note"] = "read-only runs can read files but not run commands"
-        if target == "copilot":
-            info["note"] = "read-only runs can read files but not run shell commands"
+                                "(if this shell is itself sandboxed, re-run doctor outside it)")
         report["targets"][target] = info
     rules = "; ".join(
         f"{target} sandbox={info['write_rules']['sandbox']} "
@@ -1509,12 +1468,12 @@ def cmd_doctor(repo: Repo, args) -> int:
 
 
 def operator_job(repo: Repo, policy: dict, args) -> dict:
-    """The job an operator works in by hand: an existing one, or a new write job."""
+    """The job an operator works in by hand: an existing one, or a new one."""
     if job_exists(repo, args.job):
         return load_job(repo, args.job)
     target = check_target(args.to or "claude")
     with repo.lock():
-        rec = new_job(repo, policy, args.job, "write", target)
+        rec = new_job(repo, policy, args.job, target)
         register_job(repo, rec, args.include_dirty, None)
     return rec
 
@@ -1543,15 +1502,14 @@ def _task_args(p: argparse.ArgumentParser, waits: bool) -> None:
     p.add_argument("--task", help="the task, verbatim")
     p.add_argument("--task-file", help="read the task from a file ('-' = stdin)")
     p.add_argument("--job", help="job name; reuse a finished job's name to follow up in it")
-    p.add_argument("--mode", choices=MODES,
-                   help="write: own worktree + branch (default); read-only: in place")
     p.add_argument("--model", help="model for the target CLI (default: its own default)")
     p.add_argument("--effort", help="reasoning effort, passed through to the target CLI")
     p.add_argument("--timeout", type=int, help="the job's wall-clock limit in seconds")
     p.add_argument("--resume", action="store_true",
                    help="continue the job's previous conversation (needs --job)")
     p.add_argument("--include-dirty", action="store_true",
-                   help="start the worktree from your uncommitted changes too")
+                   help="start the worktree from your uncommitted changes too (tracked "
+                        "and untracked, not ignored) — for a review of work in progress")
     p.add_argument("--base", help="start the worktree from this ref instead of HEAD")
     if waits:
         p.add_argument("--wait", type=int, default=540,
@@ -1565,9 +1523,11 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="Exit codes: 0 ok, 1 failed, 2 usage, 3 refused by policy, 4 still running, "
                "5 target unavailable, 6 needs --force (ask the user).")
     sub = parser.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
-    _task_args(sub.add_parser("run", help="start a task and wait for its result"), True)
-    _task_args(sub.add_parser("start", help="start a task in the background; returns at once"),
-               False)
+    # No abbreviations: the removed `--mode` must not be read as `--model`.
+    _task_args(sub.add_parser("run", allow_abbrev=False,
+                              help="start a task and wait for its result"), True)
+    _task_args(sub.add_parser("start", allow_abbrev=False,
+                              help="start a task in the background; returns at once"), False)
     p = sub.add_parser("wait", help="wait for a job and print its result")
     p.add_argument("job")
     p.add_argument("--timeout", type=int, default=540,
@@ -1582,10 +1542,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run", type=int)
     p.add_argument("--lines", type=int, default=60)
     sub.add_parser("cancel", help="stop a running job").add_argument("job")
-    p = sub.add_parser("diff", help="show what merging a write job would bring")
+    p = sub.add_parser("diff", help="show what merging a job would bring")
     p.add_argument("job")
     p.add_argument("--patch", action="store_true", help="include the full patch")
-    sub.add_parser("merge", help="bring a write job's work into this checkout").add_argument("job")
+    sub.add_parser("merge", help="bring a job's work into this checkout").add_argument("job")
     p = sub.add_parser("discard", help="delete a job, its worktree and branch")
     p.add_argument("job")
     p.add_argument("--force", action="store_true",

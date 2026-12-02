@@ -39,12 +39,14 @@ DELEGATE wait fix-auth        # exit 4 = still running: call wait again
   (Claude Code: `timeout: 600000`), or pass `--wait <s>` / `--timeout <s>`
   below your shell tool's limit.
 - `--to`: `claude`, `codex`, `agy` or `copilot`.
-- **write** (default): a new worktree `../<repo>-delegate-<job>` on branch
-  `delegate/<job>`, from `HEAD`. Your uncommitted changes are *not* in it
-  unless you pass `--include-dirty`.
-- `--mode read-only` for reviews and analysis: runs in your checkout (it sees
-  uncommitted work) under the target's read-only settings; any file it
-  changes anyway is reported in `warnings`.
+- Every job gets a new worktree `../<repo>-delegate-<job>` on branch
+  `delegate/<job>`, from `HEAD`, and may edit there. Your uncommitted changes
+  are *not* in it unless you pass `--include-dirty`, which copies them in
+  (tracked changes, staged or not, and untracked files that aren't ignored).
+- A review or analysis is a job whose task says so ("review …; report
+  findings, do not edit"). Pass `--include-dirty` so it sees uncommitted
+  work. There is no read-only mode: the job keeps its tools, so it can be
+  resumed later to fix what it found.
 - Optional: `--model`, `--effort`, `--timeout <s>` (the job's own limit),
   `--task-file <path|->` for long tasks, `--base <ref>`.
 - Parallel work: `start` several jobs, then `wait` on each.
@@ -68,6 +70,7 @@ DELEGATE diff <job> [--patch]       # commits + changes; review them yourself
 DELEGATE merge <job>                # only after the user approves
 DELEGATE discard <job>              # only after the user approves
 DELEGATE run --job <job> --resume --task "Also handle the empty case"
+DELEGATE run --job <review-job> --resume --task "Fix findings 1 and 3"
 ```
 
 - `merge` merges `delegate/<job>` into your branch (`--no-ff`); for an
@@ -81,15 +84,15 @@ DELEGATE run --job <job> --resume --task "Also handle the empty case"
 
 ## Targets
 
-| `--to` | Runs | Read-only mode |
-|--------|------|----------------|
-| `claude` | Claude Code | edit tools removed; read-only shell allowed |
-| `codex` | Codex CLI | Codex's read-only sandbox (refused if the policy bypasses it) |
-| `agy` | Antigravity CLI | reads files; commands denied |
-| `copilot` | Copilot CLI | reads files; no shell |
+| `--to` | Runs |
+|--------|------|
+| `claude` | Claude Code |
+| `codex` | Codex CLI |
+| `agy` | Antigravity CLI |
+| `copilot` | Copilot CLI |
 
-All limits live in `.delegate/policy.json` (commit it to share). Defaults: writes
-allowed, pushing forbidden (`allow_push: false`), no further delegation
+All limits live in `.delegate/policy.json` (commit it to share). Defaults:
+pushing forbidden (`allow_push: false`), no further delegation
 (`max_depth` 1), 3 concurrent jobs, 30 min timeout (max 2 h). Set `allow_push`
 to `true` when the task requires pushes or PRs; the delegate must commit each
 finished step itself because leftovers become one auto-commit — commit as you

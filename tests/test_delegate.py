@@ -39,32 +39,23 @@ def _git(repo: Path, *args: str) -> str:
                           capture_output=True).stdout.strip()
 
 
-def _spec(target: str, mode: str = "write", **extra) -> dict:
-    return {"target": target, "mode": mode, "workdir": "/work", **extra}
+def _spec(target: str, **extra) -> dict:
+    return {"target": target, "workdir": "/work", **extra}
 
 
 # ── command building ──
 
 
-def test_claude_write_skips_permissions_but_denies_push(tmp_path: Path):
+def test_claude_skips_permissions_but_denies_push(tmp_path: Path):
     cmd = delegate.build_command(_spec("claude"), "task", tmp_path)
     assert "--dangerously-skip-permissions" in cmd["argv"]
     assert "Bash(git push:*)" in cmd["argv"]
     assert cmd["stdin"] == "task"  # prompt on stdin, no argv size limit
 
 
-def test_claude_read_only_denies_edit_tools(tmp_path: Path):
-    argv = delegate.build_command(_spec("claude", "read-only"), "t", tmp_path)["argv"]
-    assert "--dangerously-skip-permissions" not in argv
-    assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
-    assert "Edit,Write,NotebookEdit" in argv[argv.index("--disallowedTools") + 1]
-
-
-@pytest.mark.parametrize(("mode", "sandbox"), [("write", "workspace-write"),
-                                              ("read-only", "read-only")])
-def test_codex_uses_its_sandbox_by_default(tmp_path: Path, mode: str, sandbox: str):
-    argv = delegate.build_command(_spec("codex", mode), "t", tmp_path)["argv"]
-    assert f'sandbox_mode="{sandbox}"' in argv
+def test_codex_uses_its_sandbox_by_default(tmp_path: Path):
+    argv = delegate.build_command(_spec("codex"), "t", tmp_path)["argv"]
+    assert 'sandbox_mode="workspace-write"' in argv
     assert "--dangerously-bypass-approvals-and-sandbox" not in argv
     assert argv[argv.index("-o") + 1] == str(tmp_path / "final.txt")
 
@@ -82,20 +73,15 @@ def test_codex_resume_reads_prompt_from_stdin(tmp_path: Path):
     assert argv[-2:] == ["thr-1", "-"]
 
 
-def test_agy_gets_the_workspace_and_write_approval_only_in_write_mode(tmp_path: Path):
-    write = delegate.build_command(_spec("agy"), "t", tmp_path)["argv"]
-    assert write[write.index("--add-dir") + 1] == "/work"
-    assert "--dangerously-skip-permissions" in write
-    ro = delegate.build_command(_spec("agy", "read-only"), "t", tmp_path)["argv"]
-    assert "--dangerously-skip-permissions" not in ro
+def test_agy_gets_the_workspace_and_approval(tmp_path: Path):
+    argv = delegate.build_command(_spec("agy"), "t", tmp_path)["argv"]
+    assert argv[argv.index("--add-dir") + 1] == "/work"
+    assert "--dangerously-skip-permissions" in argv
 
 
-def test_copilot_read_only_denies_write_and_shell(tmp_path: Path):
-    argv = delegate.build_command(_spec("copilot", "read-only"), "t", tmp_path)["argv"]
-    denied = [argv[i + 1] for i, a in enumerate(argv) if a == "--deny-tool"]
-    assert denied == ["write", "shell"]
-    write = delegate.build_command(_spec("copilot"), "t", tmp_path)["argv"]
-    assert [write[i + 1] for i, a in enumerate(write) if a == "--deny-tool"] == [
+def test_copilot_denies_only_push(tmp_path: Path):
+    argv = delegate.build_command(_spec("copilot"), "t", tmp_path)["argv"]
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "--deny-tool"] == [
         "shell(git push)"]
 
 
@@ -116,51 +102,44 @@ def test_model_and_effort_passed_through(tmp_path: Path):
 
 
 def test_prompt_preamble_scopes_the_delegate():
-    ctx = {"host": "claude", "target": "codex", "cli": "codex", "job": "j", "mode": "write",
+    ctx = {"host": "claude", "target": "codex", "job": "j",
            "workdir": "/wt", "branch": "delegate/j", "may_delegate": False}
     text = delegate.compose_prompt("Fix the bug", ctx)
     assert "/wt" in text and "delegate/j" in text and "Do not push" in text
     assert "don't need to commit" in text
     assert "Do not hand this task" in text
     assert text.rstrip().endswith("Fix the bug")
-    ro = delegate.compose_prompt("Review", {**ctx, "mode": "read-only", "may_delegate": True})
-    assert "read-only" in ro and "Do not hand" not in ro
-    agy = delegate.compose_prompt("Review", {**ctx, "cli": "agy", "mode": "read-only"})
-    assert "Shell commands are disabled" in agy and "disabled" not in ro
+    assert "Do not hand" not in delegate.compose_prompt("t", {**ctx, "may_delegate": True})
 
 
 @pytest.mark.parametrize("allow_push", [False, True])
 def test_prompt_push_policy(allow_push: bool):
-    ctx = {"host": "claude", "target": "codex", "cli": "codex", "job": "j",
-           "mode": "write", "workdir": "/wt", "branch": "delegate/j",
+    ctx = {"host": "claude", "target": "codex", "job": "j",
+           "workdir": "/wt", "branch": "delegate/j",
            "may_delegate": False, "allow_push": allow_push}
     text = delegate.compose_prompt("Fix it", ctx)
     assert ("Do not push" in text) is (not allow_push)
     assert ("Commit each finished step yourself" in text) is allow_push
     assert ("as one commit — so commit as you go" in text) is allow_push
-    assert "read-only task" in delegate.compose_prompt("Review", {**ctx, "mode": "read-only"})
 
 
 @pytest.mark.parametrize("target", ["claude", "copilot"])
 def test_push_allowed_removes_cli_deny(tmp_path: Path, target: str):
     argv = delegate.build_command(_spec(target, allow_push=True), "t", tmp_path)["argv"]
     assert not any("git push" in arg for arg in argv)
-    ro = delegate.build_command(_spec(target, "read-only", allow_push=True), "t", tmp_path)
-    assert "--dangerously-skip-permissions" not in ro["argv"]
 
 
-@pytest.mark.parametrize(("task", "allow_push", "mode", "warn"), [
-    ("Push the branch", False, "write", True),
-    ("Open a PR", False, "write", True),
-    ("Open a pull request", False, "write", True),
-    ("MERGE it", False, "write", True),
-    ("Do not push", False, "write", True),  # literal words, including negations
-    ("Fix pushback and primerge", False, "write", False),
-    ("Push and open a PR", True, "write", False),
-    ("Review the merge", False, "read-only", False),
+@pytest.mark.parametrize(("task", "allow_push", "warn"), [
+    ("Push the branch", False, True),
+    ("Open a PR", False, True),
+    ("Open a pull request", False, True),
+    ("MERGE it", False, True),
+    ("Do not push", False, True),  # literal words, including negations
+    ("Fix pushback and primerge", False, False),
+    ("Push and open a PR", True, False),
 ])
-def test_task_policy_warning_words(task: str, allow_push: bool, mode: str, warn: bool):
-    warnings = delegate.task_policy_warnings(task, mode, allow_push)
+def test_task_policy_warning_words(task: str, allow_push: bool, warn: bool):
+    warnings = delegate.task_policy_warnings(task, allow_push)
     assert bool(warnings) is warn
     if warn:
         assert "allow_push=false" in warnings[0]
@@ -188,16 +167,15 @@ def test_run_rules_and_warnings_survive_status(world, command: str, allow_push: 
         assert status[key] == out[key]
 
 
-@pytest.mark.parametrize(("target", "mode", "allow_push", "sandbox", "network", "expected"), [
-    ("codex", "write", False, "enforce", False, (False, "enforce", False)),
-    ("codex", "write", True, "enforce", True, (True, "enforce", True)),
-    ("codex", "write", True, "bypass", False, (True, "bypass", True)),
-    ("codex", "read-only", True, "enforce", True, (False, "enforce", False)),
-    ("claude", "write", True, None, False, (True, "bypass", True)),
-    ("copilot", "read-only", True, None, False, (False, "bypass", True)),
+@pytest.mark.parametrize(("target", "allow_push", "sandbox", "network", "expected"), [
+    ("codex", False, "enforce", False, (False, "enforce", False)),
+    ("codex", True, "enforce", True, (True, "enforce", True)),
+    ("codex", True, "bypass", False, (True, "bypass", True)),
+    ("claude", True, None, False, (True, "bypass", True)),
+    ("copilot", False, None, False, (False, "bypass", True)),
 ])
-def test_effective_write_rules(target, mode, allow_push, sandbox, network, expected):
-    rules = delegate.effective_write_rules(target, mode, allow_push, sandbox, network)
+def test_effective_write_rules(target, allow_push, sandbox, network, expected):
+    rules = delegate.effective_write_rules(target, allow_push, sandbox, network)
     assert (rules["allow_push"], rules["sandbox"], rules["network"]) == expected
 
 
@@ -472,24 +450,45 @@ def test_failed_run_reports_error(world):
 
 
 def test_agy_empty_response_fails(world):
-    code, out = world.run("run", "--to", "agy", "--mode", "read-only", "--task", "t",
-                          FAKE_CLI_ACTION="none")
+    code, out = world.run("run", "--to", "agy", "--task", "t", FAKE_CLI_ACTION="none")
     assert code == delegate.EXIT_FAILED and out["status"] == "failed" and "no output produced" in out["error"]
 
 
-def test_read_only_runs_in_place_and_flags_writes(world):
-    code, out = world.run("run", "--to", "copilot", "--mode", "read-only", "--task", "review")
-    assert code == 0 and out["status"] == "succeeded" and out["workdir"] == str(world.repo)
-    assert out["files_changed"] == ["delegated.txt"]
-    assert any("1 file(s) changed in" in w and "read-only" in w for w in out["warnings"])
-    assert out["branch"] is None
+def test_review_of_uncommitted_work_is_resumed_to_fix(world):
+    (world.repo / "app.py").write_text("print('wip')\n")
+    (world.repo / "new.py").write_text("x = 1\n")
+    code, out = world.run("run", "--to", "claude", "--job", "rev", "--include-dirty",
+                          "--task", "Review; report only", FAKE_CLI_ACTION="none")
+    assert code == 0 and out["files_changed"] == [] and out["warnings"] == [], out
+    wt = _wt(world, "rev")
+    assert (wt / "app.py").read_text() == "print('wip')\n" and (wt / "new.py").exists()
+    code, out = world.run("run", "--job", "rev", "--resume", "--task", "Fix what you found")
+    assert code == 0 and out["files_changed"] == ["delegated.txt"], out
+    assert world.calls()[-1]["cwd"] == str(wt)
+    assert not (world.repo / "delegated.txt").exists()
+    assert world.run("merge", "rev")[0] == 0 and (world.repo / "delegated.txt").exists()
 
 
-def test_read_only_clean_run_ignores_preexisting_dirt(world):
-    (world.repo / "app.py").write_text("print('dirty')\n")
-    code, out = world.run("run", "--to", "claude", "--mode", "read-only", "--task", "t",
-                          FAKE_CLI_ACTION="none")
-    assert code == 0 and out["warnings"] == [] and out["files_changed"] == []
+def test_there_is_no_read_only_mode(world):
+    proc = subprocess.run([sys.executable, str(SCRIPT), "run", "--to", "claude", "--mode",
+                           "read-only", "--task", "t"], cwd=world.repo, env=world.env,
+                          text=True, capture_output=True)
+    assert proc.returncode == delegate.EXIT_USAGE and "--mode" in proc.stderr
+    assert world.calls() == []
+
+
+def test_older_read_only_job_is_discarded_without_touching_its_checkout(world):
+    job_dir = world.repo / ".git" / "delegate" / "jobs" / "old"
+    job_dir.mkdir(parents=True)
+    (job_dir / "job.json").write_text(json.dumps({
+        "job": "old", "target": "claude", "mode": "read-only", "created": "2026-10-01T00:00:00Z",
+        "workdir": str(world.repo), "runs": []}))
+    code, out = world.run("run", "--job", "old", "--task", "t")
+    assert code == delegate.EXIT_USAGE and "older version" in out["error"]
+    assert world.run("diff", "old")[0] == delegate.EXIT_USAGE
+    (world.repo / "app.py").write_text("print('wip')\n")
+    assert world.run("discard", "old")[0] == 0
+    assert not job_dir.exists() and (world.repo / "app.py").read_text() == "print('wip')\n"
 
 
 def test_timeout_kills_the_target(world):
@@ -548,11 +547,12 @@ def test_depth_limit_blocks_nested_delegation(world):
 
 def test_policy_refusals(world):
     world.policy(allow_write=False, targets={"agy": {"enabled": False}}, max_timeout_s=60)
-    assert world.run("run", "--to", "claude", "--task", "t")[0] == delegate.EXIT_REFUSED
-    code, out = world.run("run", "--to", "agy", "--mode", "read-only", "--task", "t")
+    code, out = world.run("run", "--to", "claude", "--task", "t")
+    assert code == delegate.EXIT_REFUSED and "allow_write=false" in out["error"]
+    world.policy(targets={"agy": {"enabled": False}}, max_timeout_s=60)
+    code, out = world.run("run", "--to", "agy", "--task", "t")
     assert code == delegate.EXIT_REFUSED and "disabled" in out["error"]
-    code, out = world.run("run", "--to", "claude", "--mode", "read-only", "--timeout", "61",
-                          "--task", "t")
+    code, out = world.run("run", "--to", "claude", "--timeout", "61", "--task", "t")
     assert code == delegate.EXIT_REFUSED and "max_timeout_s" in out["error"]
     assert world.calls() == []
 
@@ -784,11 +784,9 @@ def test_discard_refuses_uncommitted_worktree_changes(world):
     assert world.run("discard", "uc", "--force")[0] == 0
 
 
-def test_read_only_codex_refused_when_its_sandbox_is_bypassed(world):
+def test_codex_runs_without_its_sandbox_when_the_policy_bypasses_it(world):
     world.policy(targets={"codex": {"sandbox": "bypass"}})
-    code, out = world.run("run", "--to", "codex", "--mode", "read-only", "--task", "t")
-    assert code == delegate.EXIT_REFUSED and "write mode" in out["error"]
-    code, out = world.run("run", "--to", "codex", "--job", "bp", "--task", "t")
+    code, _ = world.run("run", "--to", "codex", "--job", "bp", "--task", "t")
     assert code == 0 and "--dangerously-bypass-approvals-and-sandbox" in world.calls()[-1]["argv"]
 
 
