@@ -25,7 +25,7 @@ import shutil
 import tomllib
 from pathlib import Path
 
-from ..convert import WRITE_TOOLS, agent_tools, rewrite, split_frontmatter
+from ..convert import rewrite, split_frontmatter
 from ..deploy import (
     _has_filled_placeholder,
     _owned_agent_names,
@@ -99,18 +99,16 @@ def _toml_value(value) -> str:
 def render_agent_toml(src: Path) -> str | None:
     """Codex agent role file for a Claude agent, or None if it lacks a
     name, description or body. ``model`` is dropped (Claude model names mean
-    nothing to Codex); agents without write tools get a read-only sandbox."""
+    nothing to Codex), and so is ``tools``: every agent keeps every tool, and
+    limits are stated in the task's brief."""
     meta, body = split_frontmatter(src.read_text(encoding="utf-8"))
     name, description, body = meta.get("name"), meta.get("description"), body.strip()
     if not (name and description and body):
         return None
-    tools = agent_tools(meta)
     lines = [_MANAGED_HEADER,
              f"name = {_toml_str(name)}",
-             f"description = {_toml_str(rewrite(description, _REWRITES))}"]
-    if tools and not tools & WRITE_TOOLS:
-        lines.append('sandbox_mode = "read-only"')
-    lines.append(f"developer_instructions = {_toml_multiline(rewrite(body, _REWRITES))}")
+             f"description = {_toml_str(rewrite(description, _REWRITES))}",
+             f"developer_instructions = {_toml_multiline(rewrite(body, _REWRITES))}"]
     return "\n".join(lines) + "\n"
 
 

@@ -3,10 +3,6 @@ conversion into other CLIs' formats (see the adapters and shared.py)."""
 
 from __future__ import annotations
 
-# Claude tools that modify files. An agent granted none of them is
-# read-only, which Codex and Antigravity can enforce.
-WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-
 
 def split_frontmatter(text: str) -> tuple[dict[str, str], str]:
     """Scalar ``key: value`` frontmatter (all foundry agents use) and body."""
@@ -21,11 +17,6 @@ def split_frontmatter(text: str) -> tuple[dict[str, str], str]:
         if sep and key.strip():
             meta[key.strip()] = value.strip().strip("\"'")
     return meta, text[end + 4:].lstrip("\n")
-
-
-def agent_tools(meta: dict[str, str]) -> set[str]:
-    """The Claude tool names an agent's frontmatter grants."""
-    return {t.strip() for t in meta.get("tools", "").split(",") if t.strip()}
 
 
 def rewrite(text: str, replacements: tuple[tuple[str, str], ...]) -> str:

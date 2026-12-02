@@ -10,9 +10,10 @@ non-interactive invocation of the locally installed Codex CLI, so other skills
 (chiefly `review-process`) can route a prompt to an OpenAI model directly —
 no Copilot subscription needed.
 
-For work that edits files or runs for a while (implement, fix, refactor), use
-the `delegate` skill instead (`--to codex`): it gives Codex its own
-worktree, applies the project's delegation policy, and records the job.
+For work that edits files or runs for a while (implement, fix, refactor), or
+a review that should be resumable to fix its findings, use the `delegate`
+skill instead (`--to codex`): it gives Codex its own worktree, applies the
+project's delegation policy, and records the job.
 
 ## Prerequisite check (always do this first)
 
@@ -41,7 +42,7 @@ cat "$out"
 | `exec` | Non-interactive mode; runs the prompt and exits. |
 | `-m <model>` | Target model, e.g. `gpt-6.1-sol`. Omit to use the CLI default. |
 | `-c 'model_reasoning_effort="…"'` | `low` / `medium` / `high` / `xhigh`. Omit for the model default. |
-| `-s read-only` | Reviewers read, never write. Codex's default for `exec`, stated explicitly. |
+| `-s read-only` | A one-shot prompt runs in your checkout with no worktree of its own, so it only reads. Codex's default for `exec`, stated explicitly. |
 | `--skip-git-repo-check` | Allows running outside a git repository. |
 | `--ephemeral` | Don't persist the session. |
 | `-o <file>` | Writes only the final answer to the file; stdout also carries progress. |

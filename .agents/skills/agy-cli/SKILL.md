@@ -10,9 +10,10 @@ non-interactive invocation of the locally installed Antigravity CLI (`agy`),
 so other skills (chiefly `review-process`) can route a prompt to a Gemini
 model.
 
-For work that edits files or runs for a while (implement, fix, refactor), use
-the `delegate` skill instead (`--to agy`): it gives Antigravity its own
-worktree, applies the project's delegation policy, and records the job.
+For work that edits files or runs for a while (implement, fix, refactor), or
+a review that should be resumable to fix its findings, use the `delegate`
+skill instead (`--to agy`): it gives Antigravity its own worktree, applies the
+project's delegation policy, and records the job.
 
 ## Prerequisite check (always do this first)
 
@@ -51,7 +52,7 @@ directory passed with `--add-dir <dir>` and reference the file's path in a
 short prompt instead.
 
 Without `--dangerously-skip-permissions`, tools that need approval are
-soft-denied — which is what a read-only reviewer wants. A denial can leave the
+soft-denied — which suits a one-shot prompt in your checkout. A denial can leave the
 model with **no answer at all** while `status` is still `SUCCESS`: `response`
 is empty, `denied_actions` lists the tool, and stderr says "no output
 produced". The example above exits 1 in that case: treat it as a failed run,
