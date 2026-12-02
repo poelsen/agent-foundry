@@ -112,6 +112,10 @@ class Validator:
             missing = required_keys - set(fm.keys())
             if missing:
                 self.error(f"Agent {md.name} missing frontmatter keys: {', '.join(sorted(missing))}")
+            # Every agent gets every tool; limits are stated in the task's brief.
+            lacking = {"Write", "Edit"} - {t.strip() for t in fm.get("tools", "").split(",")}
+            if "tools" in fm and lacking:
+                self.error(f"Agent {md.name} lacks tools: {', '.join(sorted(lacking))}")
 
     def check_markdown_skills(self) -> None:
         self.check("Markdown: skills (frontmatter)")

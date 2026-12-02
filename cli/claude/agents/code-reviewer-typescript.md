@@ -86,7 +86,7 @@ Fix: {specific change, with a short code example when useful}
 
 There is no minimum number of findings. Report a finding only with a concrete trigger in this change that nothing already handles. If nothing material turns up, say so and list the files and checklist areas you covered. Do not pad the report or inflate a nit to look thorough. Pre-existing problems the change does not touch or worsen go under a separate "Out of scope" heading.
 
-When invoked by a review process, follow its reviewer contract: number findings as it asks and report only; the orchestrator applies fixes.
+When invoked by a review process, follow its reviewer contract: number findings as it asks and report without editing, unless it resumes you to fix them.
 
 ## Verdict
 

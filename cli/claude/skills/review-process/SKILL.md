@@ -69,8 +69,10 @@ and `agy-cli` skills give the invocation, and a CLI that is missing or fails
 is recorded as unavailable, with the fallback run noted. A Claude model the
 `Agent` tool's model list does not offer runs through an agent definition
 whose `model:` names that model id; a new definition is available from the
-next user message. Record the requested and the actual model for every run;
-never assume a requested model ran.
+next user message. A one-shot CLI run has no session to resume; a
+cross-vendor reviewer that should fix its findings later runs as a `delegate`
+job. Record the requested and the actual model for every run; never assume a
+requested model ran.
 
 ## Shared risk tiers
 
@@ -160,8 +162,8 @@ their own standalone rules.
 | Pragmatic | Smallest safe change, rollback, fix-now vs defer |
 | Agents | Files and checklists covered, verdict |
 
-Agent output maps onto the ledger as follows. Agents that normally edit run
-report-only as reviewers.
+Agent output maps onto the ledger as follows. Agents that normally edit
+report without editing as reviewers, under the same Authority term.
 
 | Agent | Ledger mapping |
 |-------|----------------|
@@ -253,11 +255,11 @@ record what evidence would resolve it. Never drop a contradiction silently.
 
 ## Apply-fixes and authority policy
 
-Apply every `FIX_NOW` finding when the mode authorizes fixes. CRITICAL and
-HIGH findings default to `FIX_NOW`; changing that needs an owner, a rationale
-and a revisit trigger. MEDIUM and LOW findings are fixed, investigated,
-deferred, accepted as risk, or rejected as false positives; never skipped
-silently.
+Apply every `FIX_NOW` finding when the mode authorizes fixes, yourself or by
+resuming the reviewer that found it. CRITICAL and HIGH findings default to
+`FIX_NOW`; changing that needs an owner, a rationale and a revisit trigger.
+MEDIUM and LOW findings are fixed, investigated, deferred, accepted as risk,
+or rejected as false positives; never skipped silently.
 
 ## Completion criteria
 
