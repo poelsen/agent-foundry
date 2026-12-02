@@ -76,14 +76,7 @@ def test_every_agent_has_one_system_prompt_heading(agent: str):
     assert h1 == ["# System Prompt"]  # agy splits prompts on H1s
     assert f'name: "{agent.removesuffix(".md")}"' in _frontmatter(rendered)
     assert "model:" not in _frontmatter(rendered)
-
-
-def test_read_only_agent_gets_mapped_read_tools(tmp_path: Path):
-    _deploy(tmp_path, agents=["code-reviewer-python.md", "security-reviewer-python.md"])
-    reviewer = (tmp_path / ".agents/agents/code-reviewer-python.md").read_text()
-    assert "tools: [find_by_name, grep_search, list_dir, run_command, view_file]" in reviewer
-    # Write-capable agents inherit Antigravity's default toolset
-    assert "tools:" not in _frontmatter((tmp_path / ".agents/agents/security-reviewer-python.md").read_text())
+    assert "tools:" not in _frontmatter(rendered)  # every agent keeps the default toolset
 
 
 def test_code_fence_comments_not_demoted():

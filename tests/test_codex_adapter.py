@@ -70,16 +70,15 @@ def test_every_foundry_agent_converts_to_valid_toml(agent: str):
     assert rendered is not None
     role = tomllib.loads(rendered)
     # Codex rejects agent files with unknown keys, so only known ones appear
-    assert set(role) <= {"name", "description", "developer_instructions", "sandbox_mode"}
+    assert set(role) == {"name", "description", "developer_instructions"}
     assert role["name"] == agent.removesuffix(".md")
     assert role["developer_instructions"].strip()
 
 
-def test_read_only_agent_gets_read_only_sandbox(tmp_path: Path):
-    _deploy(tmp_path, agents=["code-reviewer-python.md", "security-reviewer-python.md"])
+def test_no_agent_is_sandboxed_read_only(tmp_path: Path):
+    _deploy(tmp_path, agents=["code-reviewer-python.md"])
     reviewer = _toml(tmp_path / ".codex/agents/code-reviewer-python.toml")
-    assert reviewer["sandbox_mode"] == "read-only"       # tools: Read, Grep, Glob, Bash
-    assert "sandbox_mode" not in _toml(tmp_path / ".codex/agents/security-reviewer-python.toml")
+    assert "sandbox_mode" not in reviewer                 # limits come from the brief
     assert "model" not in reviewer                        # Claude model names dropped
 
 

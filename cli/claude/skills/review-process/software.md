@@ -36,8 +36,8 @@ Escalate the risk tier when a change touches:
 Substitute the language suffix as installed: `-python`, `-typescript`,
 `-python-web`, `-python-qt`. If the agent for the stack is not installed,
 record the gap in the review header. Every routed agent runs under the
-[Reviewer contract](SKILL.md#reviewer-contract): read-only, findings in the
-ledger shape, no minimum finding count.
+[Reviewer contract](SKILL.md#reviewer-contract): report without editing,
+findings in the ledger shape, no minimum finding count.
 
 ## Review flow
 

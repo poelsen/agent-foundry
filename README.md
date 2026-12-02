@@ -26,9 +26,9 @@ Pick targets with `--clis claude,copilot,codex,agy` (or the interactive menu, wh
 - **`.agents/skills/`** is the cross-vendor skill root (Copilot CLI, Codex and Antigravity all load it). Only portable skills go there — megamind ×4, `clickhouse-io`, `sql-lean`, `gui-threading`, `python-qt-gui`, `writer`, `humanizer`, `update-foundry`, the cross-model CLI references `copilot-cli`, `codex-cli`, `agy-cli`, and `delegate` (see [Delegation](#delegation)). Deploying adapts them without touching the Claude sources: Claude-only frontmatter (`model`, `allowed-tools`) is dropped, `.claude/skills/` paths and `Skill(x)` calls are rewritten, and a `SKILL.md` over 8 KB (Codex's limit for an explicitly invoked skill) becomes a short pointer to the unchanged text in `SKILL.full.md`. Skills tied to Claude-only state — `private-*` (private sources), `review-process` (Claude reviewer agents) — stay Claude Code-only.
 - `.agents/` is shared with other tools, so every file the foundry writes there carries an ownership marker and updates only ever prune marked content.
 
-**Codex specifics.** Codex reads `AGENTS.md` and `.agents/skills/` in any project, but everything under `.codex/` (agents, MCP servers, hooks) only once the project is trusted — setup prints how to trust it (`codex` → accept the prompt, or `[projects."<path>"] trust_level = "trusted"` in `~/.codex/config.toml`). Hooks additionally stay inert until you approve each one in Codex's `/hooks`. The foundry only rewrites its own marked block in `.codex/config.toml`, its own agent files and its own hook group, so project settings in those files survive updates. Agents without write tools (architect, code-reviewer) run in Codex's `read-only` sandbox.
+**Codex specifics.** Codex reads `AGENTS.md` and `.agents/skills/` in any project, but everything under `.codex/` (agents, MCP servers, hooks) only once the project is trusted — setup prints how to trust it (`codex` → accept the prompt, or `[projects."<path>"] trust_level = "trusted"` in `~/.codex/config.toml`). Hooks additionally stay inert until you approve each one in Codex's `/hooks`. The foundry only rewrites its own marked block in `.codex/config.toml`, its own agent files and its own hook group, so project settings in those files survive updates.
 
-**Antigravity specifics.** Antigravity loads a workspace's `.agents/` customizations only once the folder is trusted (run `agy` there once and accept; setup reminds you until it is). Hooks run as the `agent-foundry` entry of `.agents/hooks.json` (set `"enabled": false` there to turn them off — updates keep it); other named hooks are left alone. MCP servers follow the same ownership rule as `.mcp.json` (see Upgrading below). Agents without write tools get an explicit tool list without Antigravity's file-writing tools (reading, searching, and `run_command` where the Claude agent had `Bash`).
+**Antigravity specifics.** Antigravity loads a workspace's `.agents/` customizations only once the folder is trusted (run `agy` there once and accept; setup reminds you until it is). Hooks run as the `agent-foundry` entry of `.agents/hooks.json` (set `"enabled": false` there to turn them off — updates keep it); other named hooks are left alone. MCP servers follow the same ownership rule as `.mcp.json` (see Upgrading below).
 
 ## Bootstrap
 
@@ -282,7 +282,8 @@ The config gate (searched from the edited file up to the repository root) keeps 
 
 ### Upgrading from earlier releases
 
-- **Reviews no longer require a minimum number of findings.** `megamind-adversarial` used to insist on at least three weaknesses; a review that finds nothing material is now a valid result, as long as it lists what it checked. `review-process` gained a reviewer contract that every routed skill and agent follows (read-only reviewers, severity set by impact, every reviewer finding mapped to the ledger), and it no longer pins model versions: it uses the session model and each cross-vendor CLI's default unless you name a model.
+- **Reviews no longer require a minimum number of findings.** `megamind-adversarial` used to insist on at least three weaknesses; a review that finds nothing material is now a valid result, as long as it lists what it checked. `review-process` gained a reviewer contract that every routed skill and agent follows (reviewers report without editing, severity set by impact, every reviewer finding mapped to the ledger), and it no longer pins model versions: it uses the session model and each cross-vendor CLI's default unless you name a model.
+- **Every agent has every tool; `delegate` has no read-only mode.** `code-reviewer-*` gained the edit tools, and Codex and Antigravity agents are no longer sandboxed or given a reduced tool list: a reviewer reports and does not edit unless its brief says so, which lets it be resumed later to fix what it found. `delegate.py --mode` is gone — every job runs in its own worktree, a review is a task that says "report, do not edit" (add `--include-dirty` so it sees uncommitted work), and `run --job <job> --resume` continues it. A read-only job recorded by an earlier release can still be listed and discarded. `allow_write: false` in `.delegate/policy.json` now refuses every job.
 - **Claude Code output limits.** `.claude/settings.json` now caps command output at 16,000 characters (longer output goes to a file with a preview) and blocks `cat` of large files; see [Hooks](#hooks).
 - **Hooks now actually run.** Earlier releases wrote a `settings.json` matcher that never matched, so the selected hooks never fired; they now do, gated as above.
 - **Copilot skills moved** from `.github/skills/` to the shared `.agents/skills/`; the foundry's four old `megamind-*` copies are removed (only when their `SKILL.md` names that skill).
@@ -510,7 +511,7 @@ A tiered review-orchestration skill that turns scattered reviewers into a discip
 
 - **Risk tiers T0–T3** — mechanical → normal → integrated → high-risk; T2 and `AUDIT_ONLY` are the defaults when the invocation names none
 - **Review modes** — `AUDIT_ONLY`, `FIX_AUTHORIZED`, `FIX_AND_COMMIT_AUTHORIZED`
-- **Reviewer contract** — reviewers are read-only, set severity by impact (checklist hits are prompts, not severities), and have no minimum finding count; the orchestrator checks that each frame's sections are present and maps every reviewer finding to a ledger ID
+- **Reviewer contract** — reviewers report and do not edit unless the brief allows it (they keep their tools, so one can be resumed to fix its findings), set severity by impact (checklist hits are prompts, not severities), and have no minimum finding count; the orchestrator checks that each frame's sections are present and maps every reviewer finding to a ledger ID
 - **Reviewer routing** — triggers map to existing foundry reviewers (`megamind-*` skills + `code-reviewer-*`, `security-reviewer-*`, `refactor-cleaner-*`, `e2e-test-*` agents)
 - **Finding ledger** — every finding gets severity, confidence, evidence strength and disposition
 - **Reviewer compaction** — at most one reviewer per concern; adversarial covers cross-concern interactions
@@ -661,17 +662,18 @@ python3 .claude/skills/delegate/scripts/delegate.py merge fix-auth   # after app
 
 (`.agents/skills/delegate/...` from Copilot CLI, Codex and Antigravity.)
 
-- **Isolation:** a write job runs in its own git worktree
-  (`../<repo>-delegate-<job>`, branch `delegate/<job>`); `--mode read-only`
-  runs in place under the target's read-only settings. Nothing reaches your
+- **Isolation:** every job runs in its own git worktree
+  (`../<repo>-delegate-<job>`, branch `delegate/<job>`) and may edit there.
+  A review is a task that says "report, do not edit"; `--include-dirty`
+  copies your uncommitted work into its worktree. Nothing reaches your
   branch until `merge`.
 - **Policy:** `.delegate/policy.json` (committable) sets which targets are
-  allowed, whether writes are, delegation depth (default: a delegate may not
-  delegate again), concurrency, timeouts and per-target models.
+  allowed, delegation depth (default: a delegate may not delegate again),
+  concurrency, timeouts and per-target models.
 - **Accountability:** a normalized JSON result for every target (status,
   summary, files changed, commits, usage, warnings). Job records and an
   event log in `.git/delegate/`, shared by all worktrees. Warnings when a
-  read-only run writes, a delegate switches branch, or any ref moves.
+  delegate switches branch or any ref moves.
 - **Supervision:** every run has a detached supervisor that owns the
   target's process group, enforces the timeout, honours `cancel` (SIGTERM,
   then SIGKILL) and records the result, so a host whose shell tool times out
@@ -680,7 +682,8 @@ python3 .claude/skills/delegate/scripts/delegate.py merge fix-auth   # after app
   parent session's variables (some are credentials), and only its own CLI's
   credentials.
 - **Follow-ups:** `run --job <job> --resume` continues in the same worktree
-  and the target's previous conversation.
+  and the target's previous conversation — also how a review job is told to
+  fix what it found.
 
 Run delegate commands outside the host CLI's own sandbox; the runner refuses
 inside Codex's. `delegate.py doctor` shows which CLIs are installed, the

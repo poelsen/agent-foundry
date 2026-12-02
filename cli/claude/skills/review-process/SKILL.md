@@ -66,8 +66,11 @@ by frame (deep for correctness, adversarial for failure modes), not by
 duplicating a frame; run it through `Agent` with a fresh context. Use another
 model family only when the user asks for it; the `copilot-cli`, `codex-cli`
 and `agy-cli` skills give the invocation, and a CLI that is missing or fails
-is recorded as unavailable, with the fallback run noted. Record the requested
-and the actual model for every run; never assume a requested model ran.
+is recorded as unavailable, with the fallback run noted. A Claude model the
+`Agent` tool's model list does not offer runs through an agent definition
+whose `model:` names that model id; a new definition is available from the
+next user message. Record the requested and the actual model for every run;
+never assume a requested model ran.
 
 ## Shared risk tiers
 
@@ -121,9 +124,10 @@ Every reviewer prompt (subagent, cross-vendor CLI, or a frame applied in the
 main session) states these terms. Routed skills and agents follow them over
 their own standalone rules.
 
-1. **Authority.** Reviewers are read-only in every mode. Only the orchestrator
-   applies fixes, and only under `FIX_AUTHORIZED` or
-   `FIX_AND_COMMIT_AUTHORIZED`.
+1. **Authority.** Reviewers report and do not edit unless the brief allows
+   it. They keep their tools, so under `FIX_AUTHORIZED` or
+   `FIX_AND_COMMIT_AUTHORIZED` the orchestrator can resume a reviewer to fix
+   the findings it triaged, or apply the fixes itself.
 2. **Scope.** The diff base (`git diff <base>...HEAD` plus staged and unstaged
    changes, plus untracked files from `git ls-files --others
    --exclude-standard`, read whole) or the named artifact. Pre-existing
